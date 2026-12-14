@@ -1,0 +1,47 @@
+name: Custom addon package
+on:
+  push:
+    branches: [custom]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Package runtime files only
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import shutil, subprocess
+          stage = Path("package")
+          core = stage / "ClassicUIForever"
+          core.mkdir(parents=True)
+          for name in ("Art","Core","Locales","Map","Options","Quest","UI","Units","Windows","media"):
+              shutil.copytree(name, core / name)
+          for name in ("ClassicUIForever.toc","LICENSE","CHANGELOG.md"):
+              shutil.copy2(name, core / name)
+          for mod in sorted(Path("Modules").glob("ClassicUIForever_*")):
+              if not mod.is_dir(): continue
+              shutil.copytree(mod, stage / mod.name)
+          tocs = sorted(stage.glob("*/*.toc"))
+          assert len(tocs) == 11, tocs
+          for toc in tocs:
+              for raw in toc.read_text(encoding="utf-8-sig").splitlines():
+                  line = raw.strip()
+                  if line and not line.startswith("#"):
+                      assert (toc.parent / line.replace(chr(92),"/")).is_file(), (toc, line)
+          print(f"{len(tocs)} TOCs validated; {sum(p.is_file() for p in stage.rglob('*'))} runtime files")
+          PY
+      - name: Validate Lua syntax
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq lua5.1
+          find package -name '*.lua' -print0 | xargs -0 -n 1 luac5.1 -p
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ClassicUIForever-0.74.1-custom-TEST1
+          path: package/
+          if-no-files-found: error
