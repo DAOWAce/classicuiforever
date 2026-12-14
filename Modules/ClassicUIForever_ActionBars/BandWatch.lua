@@ -452,7 +452,11 @@ end
 
 local function RightColumnsWidth()
     if ns.db and ns.db.bagsBesideBars == false then return 0 end
-    return SideColumnsWidth()
+    local width = SideColumnsWidth()
+    if ns.db and ns.db.autoBarClearance ~= false then
+        return math.max(width, B.trackerSideCalm or 0)
+    end
+    return width
 end
 local besideSet = false
 -- The client wraps bag columns ignoring the gaps between windows; ours measures the windows at their scale and wraps only at the

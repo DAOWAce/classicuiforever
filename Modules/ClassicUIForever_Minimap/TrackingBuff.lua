@@ -1,177 +1,191 @@
 local _, ns = ...
 
--- While the classic tracking icon shows the tracking spell, its buff leaves the buff bar, as in 1.x.
--- Watch only: after each client fill, hide that button and move each later one into the slot the
--- client gave the one before it (read from the client's own anchors), so no gap is left.
-
-local MM = ns.MM
-local IsSecret = ns.IsSecret
+-- Reconcile actual aura identity and anchors after native fills. Keep the
+-- existing scoped watcher and release only positions we own.
+local MM, IsSecret = ns.MM, ns.IsSecret
 local C_UnitAuras = _G.C_UnitAuras
-
--- The client refills the bar on these (BuffFrame.lua, PlayerFrame.lua art swaps, layouts, the collapse click).
 local REFILL_EVENTS = { "GROUP_ROSTER_UPDATE", "PLAYER_SPECIALIZATION_CHANGED", "PLAYER_ENTERING_WORLD",
-    "WEAPON_ENCHANT_CHANGED", "WEAPON_SLOT_CHANGED", "CVAR_UPDATE", "PLAYER_IN_COMBAT_CHANGED", "GLOBAL_MOUSE_UP",
-    "EDIT_MODE_LAYOUTS_UPDATED" }
+    "WEAPON_ENCHANT_CHANGED", "WEAPON_SLOT_CHANGED", "CVAR_UPDATE", "PLAYER_IN_COMBAT_CHANGED",
+    "PLAYER_REGEN_ENABLED", "GLOBAL_MOUSE_UP", "EDIT_MODE_LAYOUTS_UPDATED" }
 local VEHICLE_EVENTS = { "UNIT_ENTERED_VEHICLE", "UNIT_EXITING_VEHICLE", "UNIT_EXITED_VEHICLE" }
 local AURA_EVENTS = { "UNIT_AURA", "UNIT_DISPLAYPOWER" }
+local buffs, frames, container, watch, job
+local homes = setmetatable({}, { __mode = "k" })
+local shifted, wanted = {}, {}
+local spell, icon, auraID, hidden
+local seenInfo, seenLayout, seenExample
+local kept, settled, dirty, applying = false, false, false, false
+local SetWatch, RestoreAll
 
-local buffs, frames, container  -- BuffFrame, its buttons in fill order, their container
-local watch, job                -- pure watcher; also the container's stand-in in our anchors
-local homes = {}                -- [k] = button k's anchor as the client set it
-local spell, icon, auraID       -- tracking spell, its icon, its aura instance on the player
-local at, last, layoutAt        -- hidden button, last moved button, layout they were placed in
-local seenInfo, seenLayout      -- the client makes both tables anew on each fill and each layout
-local seenExample               -- edit mode example flag; its edges refill without a new auraInfo
-local kept = false              -- a tracking buff is to be kept off the bar
-local settled = false           -- the last pass found the tracking button and hid it
-local SetWatch
-
--- By aura instance; by icon on a permanent buff only while the instance is unknown or secret.
 local function IsTracking(info)
-    if not info then return false end
-    local id = info.auraInstanceID
-    if auraID and not IsSecret(id) and id ~= nil then return id == auraID end
-    local tex, dur = info.texture, info.duration
-    if icon == nil or IsSecret(tex) or IsSecret(dur) then return false end
-    return tex == icon and dur == 0
+    if IsSecret(info) or type(info) ~= "table" then return false end
+    local sid = ns.Safe(info.spellId) or ns.Safe(info.spellID)
+    if spell ~= nil and sid ~= nil then return sid == spell end
+    local id = ns.Safe(info.auraInstanceID)
+    if auraID ~= nil and id ~= nil then return id == auraID end
+    -- A matching permanent icon is not sufficient evidence on its own.
+    -- Do not query restricted aura indices during a fight.
+    if InCombatLockdown() then return false end
+    local tex, dur, index = ns.Safe(info.texture), ns.Safe(info.duration), ns.Safe(info.index)
+    if spell == nil or icon == nil or tex ~= icon or dur ~= 0 or type(index) ~= "number" then return false end
+    local get = C_UnitAuras and C_UnitAuras.GetAuraDataByIndex
+    if not get then return false end
+    local ok, aura = pcall(get, "player", index, "HELPFUL")
+    if not ok or IsSecret(aura) or type(aura) ~= "table" then return false end
+    return ns.Safe(aura.spellId) == spell and ns.Safe(aura.icon) == tex and ns.Safe(aura.duration) == dur
 end
 
--- Filled buttons are a prefix: the tracking one's index (or nil) and the prefix length.
--- Edit mode examples keep stale info, so they end it: the example grid stays whole.
 local function Find()
-    local mine = PlayerFrame and PlayerFrame.unit == "player"
+    if not PlayerFrame or ns.Safe(PlayerFrame.unit) ~= "player" then return nil, 0 end
     local t, n = nil, 0
     for i = 1, #frames do
         local b = frames[i]
-        if not b.hasValidInfo or b.isExample then break end
-        n = i
-        if mine and not t and b.auraType == "Buff" and IsTracking(b.buttonInfo) then t = i end
+        if b and ns.Safe(b.hasValidInfo) and not ns.Safe(b.isExample) then
+            if not t and ns.Safe(b.auraType) == "Buff" and IsTracking(b.buttonInfo) then t = i end
+            if t then n = i end
+        elseif t then
+            break
+        end
     end
     return t, n
 end
 
--- Kept when unreadable (auras can be restricted in a fight).
 local function Resolve()
+    if InCombatLockdown() then return end
     local get = C_UnitAuras and C_UnitAuras.GetPlayerAuraBySpellID
     if not get or spell == nil then return end
     local ok, aura = pcall(get, spell)
-    if not ok or IsSecret(aura) or type(aura) ~= "table" then return end
-    local id = aura.auraInstanceID
-    if not IsSecret(id) and id ~= nil then auraID = id end
+    if not ok or IsSecret(aura) then return end
+    if type(aura) ~= "table" then auraID = nil return end
+    auraID = ns.Safe(aura.auraInstanceID)
 end
 
--- Button k's slot as the client set it: read live, or the stored one while k hangs on watch.
-local function Home(k)
-    local p, rel, rp, x, y = frames[k]:GetPoint(1)
-    if ns.AnySecret(p, rel, rp, x, y) or p == nil then return nil end
-    if rel == watch then return homes[k] end
-    local h = homes[k]
-    if not h then
-        h = {}
-        homes[k] = h
-    end
+local function Home(b)
+    local count = b:GetNumPoints()
+    if IsSecret(count) or count ~= 1 then return nil end
+    local p, rel, rp, x, y = b:GetPoint(1)
+    if ns.AnySecret(p, rel, rp, x, y) or not p or not rp
+        or type(x) ~= "number" or type(y) ~= "number" then return nil end
+    if rel == watch then return shifted[b] end
+    if rel ~= container then return nil end
+    local h = homes[b]
+    if not h then h = {} homes[b] = h end
     h[1], h[2], h[3], h[4], h[5] = p, rel, rp, x, y
     return h
 end
 
--- Anchored through watch (same rect as the container) so ours are told from the client's.
-local function Place(k)
-    local h, b = homes[k - 1], frames[k]
-    ns.SetPointOnce(b, h[1], watch, h[3], h[4], h[5])
-end
-
-local function Unshift(k)
-    local b, h = frames[k], homes[k]
+local function Unshift(b, h)
     local _, rel = b:GetPoint(1)
-    if not h or IsSecret(rel) or rel ~= watch then return end
-    ns.SetPointOnce(b, h[1], h[2], h[3], h[4], h[5])
+    if IsSecret(rel) then return false end
+    if rel == watch then ns.SetPointIf(b, h[1], h[2], h[3], h[4], h[5]) end
+    return true
 end
 
 local function Unhide(b)
-    if (b.hasValidInfo or b.isExample) and not b:IsShown() then b:Show() end
+    if (ns.Safe(b.hasValidInfo) or ns.Safe(b.isExample)) and not b:IsShown() then b:Show() end
 end
 
--- Plain buttons in this client; should they turn protected, nothing moves in a fight.
 local function Blocked()
-    return InCombatLockdown() and frames[1]:IsProtected()
+    if not InCombatLockdown() then return false end
+    for i = 1, #frames do
+        if frames[i]:IsProtected() then return true end
+    end
+    return false
 end
 
-local function RestoreAll()
-    if not at then return end
+local function WhenCalm()
+    ns.WhenCalm("trackingBuff", function()
+        if kept then dirty = true SetWatch("on") else RestoreAll() end
+    end)
+end
+
+function RestoreAll()
+    if not hidden and not next(shifted) then return end
+    if Blocked() then WhenCalm() return end
+    for b, h in pairs(shifted) do
+        if Unshift(b, h) then shifted[b] = nil end
+    end
+    if hidden then Unhide(hidden) end
+    hidden = nil
+end
+
+local function Reconcile()
+    seenInfo, seenLayout, seenExample = buffs.auraInfo, container.currentGridLayoutInfo, frames[1].isExample
+    local fresh = dirty
+    dirty, settled = false, false
     if Blocked() then
-        ns.WhenCalm("trackingBuff", RestoreAll)
+        dirty = true
+        WhenCalm()
+        job:Sleep()
         return
     end
-    for k = at + 1, last do Unshift(k) end
-    Unhide(frames[at])
-    at, last, layoutAt = nil, nil, nil
-end
-
--- After a client fill or layout: hide the tracking button and close its slot.
-local function Pass()
-    seenInfo, seenLayout = buffs.auraInfo, container.currentGridLayoutInfo
-    seenExample = frames[1].isExample
-    settled = false
-    if Blocked() then return end
+    Resolve()
     local t, n = Find()
-    if not t and spell ~= nil then
-        local old = auraID
-        Resolve()
-        if auraID ~= old then t, n = Find() end
-    end
-    local same = seenLayout == layoutAt
-    if t and t == at and n == last and same then
-        if frames[t]:IsShown() then frames[t]:Hide() end
-        settled = true
-        return
-    end
-    -- Slots are read before anything moves; an unreadable one ends the shift there.
-    if t then
-        for k = t, n do
-            if not Home(k) then
-                n = k - 1
-                break
+    local target = t and frames[t]
+    if target and target ~= hidden and not target:IsShown() then target = nil end
+    for b in pairs(wanted) do wanted[b] = nil end
+    if target then
+        local previous = Home(target)
+        if not previous then target = nil end
+        if target then
+            for k = t + 1, n do
+                local b = frames[k]
+                local h = Home(b)
+                if not h then target = nil break end
+                wanted[b], previous = previous, h
             end
         end
-        if n < t then t = nil end
     end
-    local prevAt, prevLast = at, last
-    if prevAt then
-        for k = prevAt + 1, prevLast do
-            if not t or k <= t or k > n then Unshift(k) end
+    if not target then
+        RestoreAll()
+        -- At most one ordinary scheduler retry for a transient missing aura.
+        settled = not fresh and not next(shifted)
+        return
+    end
+    for b, h in pairs(shifted) do
+        if not wanted[b] then
+            if not Unshift(b, h) then RestoreAll() return end
+            shifted[b] = nil
         end
-        if prevAt ~= t then Unhide(frames[prevAt]) end
     end
-    at, last, layoutAt = nil, nil, nil
-    if not t then return end
-    -- Button k always goes to k-1's slot: one already there in this layout stays put.
+    if hidden and hidden ~= target then Unhide(hidden) end
+    hidden = nil
     for k = t + 1, n do
-        if not (same and prevAt and k > prevAt and k <= prevLast) then Place(k) end
+        local b, h = frames[k], wanted[frames[k]]
+        ns.SetPointIf(b, h[1], watch, h[3], h[4], h[5])
+        shifted[b] = homes[b]
     end
-    at, last, layoutAt = t, n, seenLayout
-    if frames[t]:IsShown() then frames[t]:Hide() end
-    settled = true
+    if target:IsShown() then target:Hide() end
+    hidden, settled = target, true
 end
 
--- Four reads: the client refilled, re-laid, entered or left the example grid, or showed our hidden button again.
+local function Pass()
+    if not kept or applying then return end
+    applying = true
+    local ok, err = pcall(Reconcile)
+    applying = false
+    if not ok then
+        job:Sleep()
+        geterrorhandler()(err)
+    end
+end
+
 local function Changed()
-    return buffs.auraInfo ~= seenInfo or container.currentGridLayoutInfo ~= seenLayout
-        or frames[1].isExample ~= seenExample or (at ~= nil and frames[at]:IsShown())
+    return dirty or buffs.auraInfo ~= seenInfo or container.currentGridLayoutInfo ~= seenLayout
+        or frames[1].isExample ~= seenExample or (hidden ~= nil and hidden:IsShown())
 end
 
--- Every frame while awake. The client's own OnUpdate (set only with buffs hidden in the collapse) refills with no event;
--- numHideableBuffs cannot gate this, as the tracking buff itself (duration 0) always counts.
 local function Watch()
     if Changed() then return true end
     if settled and not ns.EditMode.state and not buffs:GetScript("OnUpdate") then SetWatch("idle") end
     return false
 end
-
 local function Kept() return kept end
-
--- Our handler runs after the client's, so the refill is seen in this frame's OnUpdate.
 local function OnRefill()
-    if kept then SetWatch("on") end
+    if kept and not applying then dirty = true SetWatch("on") end
+end
+local function OnNativeRefill()
+    if not InCombatLockdown() then OnRefill() end
 end
 
 local function Init()
@@ -187,13 +201,13 @@ local function Init()
     ns.RegisterEvents(watch, VEHICLE_EVENTS, "player")
     ns.RegisterEvents(watch, AURA_EVENTS, "player", "vehicle")
     ns.OnEditMode(OnRefill)
-    -- Probe P12: Changed() true while kept and asleep is a missed refill.
-    MM.TrackingBuffChanged = Changed
-    MM.TrackingBuffKept = Kept
+    -- Native refill hooks wake only, never move frames inside the client call.
+    if type(bf.UpdateAuraButtons) == "function" then hooksecurefunc(bf, "UpdateAuraButtons", OnNativeRefill) end
+    if type(container.UpdateGridLayout) == "function" then hooksecurefunc(container, "UpdateGridLayout", OnNativeRefill) end
+    MM.TrackingBuffChanged, MM.TrackingBuffKept = Changed, Kept
     return true
 end
 
--- Sole writer of the watch (R8): "on" wakes it, "idle" sleeps it until a refill event, "off" restores the bar and sleeps.
 function SetWatch(mode)
     if mode == "on" then
         if not Init() then return false end
@@ -205,16 +219,12 @@ function SetWatch(mode)
     return true
 end
 
--- From Minimap.lua's tracking update: the active tracking spell while the classic icon shows it, else nil.
 function MM.TrackingBuff(info)
     local newSpell = info and ns.Safe(info.spellID) or nil
     if newSpell ~= spell then auraID = nil end
     spell, icon = newSpell, info and ns.Safe(info.texture) or nil
     kept = spell ~= nil or icon ~= nil
-    if not kept then
-        SetWatch("off")
-        return
-    end
-    if auraID == nil then Resolve() end
+    if not kept then SetWatch("off") return end
+    dirty = true
     if SetWatch("on") then Pass() end
 end

@@ -175,6 +175,10 @@ end
 local function Apply(entry)
     local frame = ns.WindowFrame(entry)
     if not frame or moving[frame] then return end
+    if entry.key == "questWatch" and InCombatLockdown() then
+        ns.WhenCalm("questWatch.place", ns.PlaceQuestWatch)
+        return
+    end
     local held, left, top, scale = ns.MoverHolds(frame)
     if Worn(entry) and not held then
         left, top = PlaceOf(entry)

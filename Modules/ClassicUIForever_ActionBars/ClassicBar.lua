@@ -330,6 +330,7 @@ local function Apply()
     -- Frames the game holds may stand off our buttons: no box or click of theirs over the band outside edit mode.
     pcall(B.HoldBandBoxes, not ns.EditMode.Live())
     if ok then
+        B.TrackerSideWidth()
         B.FixDefaultTotemAnchor()
         if ns.LayQuestWatch and ns.QuestWatchFrame and ns.QuestWatchFrame() then ns.LayQuestWatch("questWatch") end
         if ns.LayObjectiveTracker then ns.LayObjectiveTracker() end

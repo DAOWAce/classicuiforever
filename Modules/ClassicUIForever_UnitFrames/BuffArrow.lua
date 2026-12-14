@@ -7,8 +7,8 @@ local arrowHidden = false
 local arrowJob, watch
 -- The arrow's hover sensor took (Sched.OnHover): no mouse polling.
 local sensed = false
--- The alpha we last wrote: the client only shows and hides the arrow (BuffFrame.lua 693, 705, 858), never its alpha.
-local shownAlpha
+-- Desired alpha; compare with the live frame because native code can repaint it.
+local wantedAlpha
 
 local function Arrow()
     return BuffFrame and BuffFrame.CollapseAndExpandButton
@@ -19,13 +19,16 @@ end
 local function SetBuffArrow(hidden)
     local button = Arrow()
     if not button then return end
-    local gone = hidden and ns.db.buffArrowHidden == true and button:GetChecked() == true
+    if InCombatLockdown() and button:IsProtected() then
+        ns.WhenCalm("buffArrow", function() SetBuffArrow(arrowHidden) end)
+        return
+    end
+    local gone = hidden and ns.db.buffArrowHidden == true and ns.Safe(button:GetChecked()) == true
     local alpha = 1
     if gone or (hidden and not (button:IsVisible() and button:IsMouseOver(6, -6, -6, 6))) then alpha = 0 end
     if button:IsMouseEnabled() == gone then button:EnableMouse(not gone) end
-    if alpha == shownAlpha then return end
+    wantedAlpha = alpha
     ns.SetAlphaIf(button, alpha, 0.01)
-    shownAlpha = alpha
 end
 
 -- Runs only while the arrow shows and is hidden: the mouse and the fold are all that change.
@@ -70,6 +73,13 @@ local function SetArrowHidden(on)
             watch:SetScript("OnShow", Edge)
             watch:SetScript("OnHide", Edge)
             sensed = ns.Sched.OnHover(button, ArrowPass, 6)
+            hooksecurefunc(button, "SetAlpha", function(self)
+                local alpha = ns.Safe(self:GetAlpha())
+                if arrowHidden and wantedAlpha and alpha and math.abs(alpha - wantedAlpha) > 0.01 then Edge() end
+            end)
+            if type(button.SetChecked) == "function" then
+                hooksecurefunc(button, "SetChecked", function() if arrowHidden then Edge() end end)
+            end
         end
     end
     Refresh()
