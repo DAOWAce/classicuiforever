@@ -58,6 +58,19 @@ end
 -- on bar 4 on bar 3): the piece is measured on a target already at its own spot. A placed bar is measured on its frame,
 -- which is its buttons; a band bar on its drawn box. The piece's row and art are hung again by its new point.
 local seen = {}
+local totemMeasure, totemTarget, totemValid
+local function TotemDrawn(target)
+    if target ~= totemTarget then totemTarget, totemValid = target, false end
+    local left, right, top, bottom = B.ColumnBox(target, true, true)
+    if not ns.AnySecret(left, right, top, bottom) and left and right and top and bottom
+        and right > left and top > bottom then
+        totemMeasure = totemMeasure or ns.NewFrame("Frame", nil, UIParent)
+        ns.SetSizeIf(totemMeasure, right - left, top - bottom)
+        ns.SetPointIf(totemMeasure, "BOTTOMLEFT", UIParent, "BOTTOMLEFT", left, bottom)
+        totemValid = true
+    end
+    return totemValid and totemMeasure or nil
+end
 local function Unhook(piece)
     if seen[piece] then return end
     seen[piece] = true
@@ -67,6 +80,16 @@ local function Unhook(piece)
         return
     end
     Unhook(target)
+    if piece == _G.MultiCastActionBarFrame and target.actionButtons and bars[target] then
+        if piece.isDragging then return end
+        local proxy = TotemDrawn(target)
+        if proxy then
+            Hook(piece, info, proxy)
+            unhooked[piece] = true
+            B.HangAgain(piece)
+        end
+        return
+    end
     Hook(piece, info, bars[target] and Drawn(target) or target)
     local left, bottom = ns.Safe(piece:GetLeft()), ns.Safe(piece:GetBottom())
     if left and bottom then
@@ -145,6 +168,7 @@ end
 -- Edit mode open and the band off: back on their snaps, so drags and snaps work as the game's, each bar on its clamp.
 function B.RehookPieces()
     if InCombatLockdown() then return end
+    totemTarget, totemValid = nil, false
     for bar in pairs(freed) do
         SetClamp(bar, true)
         freed[bar] = nil

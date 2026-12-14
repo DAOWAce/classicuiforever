@@ -7,6 +7,7 @@ ns.DB_DEFAULTS = {
     oneBar = false,
     classicBarSize = false,
     hideStanceBar = false,
+    autoBarClearance = true,
     hideMicroButtons = true,
     showBags = true, hideBagsAlways = false, hideBagsOpen = false, hideBagsHover = false, bagsBackpackOnly = false,
     bagsUnfolded = false,

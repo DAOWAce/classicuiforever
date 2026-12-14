@@ -612,27 +612,86 @@ local function PetRun(y, free)
     return petX, ends, x
 end
 
--- Where the row's shown buttons end on the band (band px): bar 3 lifts the row only where it runs under them.
+-- Use the default totem's real span as part of the secondary row.
+local TOTEM_X, TOTEM_INSET = 30, 3
+local function TotemLeft(x)
+    return x and x > STANCE_X and x - TOTEM_INSET or TOTEM_X
+end
+local function TotemSpan(x)
+    local totem, art = _G.MultiCastActionBarFrame, B.art
+    if not (totem and art and totem:IsShown()) or B.SystemMoved(totem) then return end
+    local width, scale, band = totem:GetWidth(), totem:GetEffectiveScale(), art:GetEffectiveScale()
+    if ns.AnySecret(width, scale, band) or type(width) ~= "number" or type(scale) ~= "number"
+        or type(band) ~= "number" or scale <= 0 or band <= 0 then return end
+    local left = TotemLeft(x)
+    return left, left + width * scale / band
+end
+function B.PetRowStart()
+    local _, _, leadsEnd = PetRun()
+    local left = TotemSpan(leadsEnd)
+    return left and math.min(STANCE_X, left) or STANCE_X
+end
 function B.PetRowEnd()
-    local _, ends = PetRun()
-    return ends
+    local _, ends, leadsEnd = PetRun()
+    local _, right = TotemSpan(leadsEnd)
+    return right and math.max(ends, right) or ends
 end
 
--- The totem bar on the stance row, where Wrath kept it: the game anchors it to bar 1's frame, which the band leaves to the
--- game while bar 1's buttons stand in our slots, so it landed somewhere new on each load and never at its edit mode box
--- (2026-11-20). Its frame's corner sits 3 under and left of its first button. One placed in edit mode keeps its spot.
-local TOTEM_X, TOTEM_INSET = 30, 3
+-- Keep native default re-anchors from moving the totem row back onto bar 1.
+local totemAnchor, totemFixing
+local totemHooked = setmetatable({}, { __mode = "k" })
+local function SetDefaultTotemAnchor(totem, art, x, y)
+    local scale, band = totem:GetEffectiveScale(), art:GetEffectiveScale()
+    if ns.AnySecret(scale, band) or type(scale) ~= "number" or type(band) ~= "number"
+        or scale <= 0 or band <= 0 then return false end
+    local ratio = band / scale
+    ns.SetPointIf(totem, "BOTTOMLEFT", art, "BOTTOMLEFT", x * ratio, y * ratio)
+    return true
+end
+function B.FixDefaultTotemAnchor()
+    local a = totemAnchor
+    if not a or totemFixing or not B.active or B.applying or ns.EditMode.Live()
+        or InCombatLockdown() or ns.BarsTaken() then return end
+    local totem = a.frame
+    if totem ~= _G.MultiCastActionBarFrame or a.art ~= B.art or totem.isDragging
+        or not totem:IsShown() or ns.InDefaultPosition(totem) ~= true or B.SystemMoved(totem) then return end
+    local scale, band = totem:GetEffectiveScale(), a.art:GetEffectiveScale()
+    if ns.AnySecret(scale, band) or type(scale) ~= "number" or type(band) ~= "number"
+        or scale <= 0 or band <= 0 then return end
+    local ratio = band / scale
+    if ns.IsAt(totem, "BOTTOMLEFT", a.art, "BOTTOMLEFT", a.x * ratio, a.y * ratio) == true then return end
+    totemFixing = true
+    local ok, err = pcall(SetDefaultTotemAnchor, totem, a.art, a.x, a.y)
+    totemFixing = false
+    if not ok then geterrorhandler()(err) end
+end
+local function WatchDefaultTotem(totem)
+    if totemHooked[totem] then return end
+    totemHooked[totem] = true
+    local function AfterPoint(self)
+        if not totemFixing and not B.applying and totemAnchor and self == totemAnchor.frame
+            and B.active and not InCombatLockdown() and not ns.EditMode.Live() then
+            ns.Sched.NextFrame("band.defaultTotem", B.FixDefaultTotemAnchor)
+        end
+    end
+    hooksecurefunc(totem, "SetPoint", AfterPoint)
+    if type(totem.SetPointBase) == "function" and totem.SetPointBase ~= totem.SetPoint then
+        hooksecurefunc(totem, "SetPointBase", AfterPoint)
+    end
+end
 local function LayTotem(y, x)
     local totem = _G.MultiCastActionBarFrame
     totemHeld = false
-    if not totem or B.SystemMoved(totem) then return end
-    if InCombatLockdown() and totem:IsProtected() then return end
-    local band = BandNow()
+    totemAnchor = nil
+    if not totem or B.SystemMoved(totem) or totem.isDragging or InCombatLockdown() then return end
     Remember(totem)
-    -- After a shown stance or possess bar, else at Era's stance spot.
-    local left = x and x > STANCE_X and x - TOTEM_INSET or TOTEM_X
-    ns.SetPointIf(totem, "BOTTOMLEFT", B.art, "BOTTOMLEFT", left * band, (y - TOTEM_INSET) * band)
+    local left, bottom = TotemLeft(x), y - TOTEM_INSET
+    if not SetDefaultTotemAnchor(totem, B.art, left, bottom) then return end
     totemHeld = true
+    if ns.InDefaultPosition(totem) == true then
+        totemAnchor = { frame = totem, art = B.art, x = left, y = bottom }
+        WatchDefaultTotem(totem)
+    end
 end
 
 -- Stance (or possess) bar at the left, pet bar beside it. y: its foot (band px); high: its foot over bar 2; free: bar 2's
@@ -711,26 +770,48 @@ end
 
 -- A bar's drawn box in UIParent units (left, right, top, bottom): its first and last slots while the band holds its
 -- buttons, else its frame; nil when not seen. The slots stay put while the game carries the frame off.
-function B.ColumnBox(bar)
-    local buttons = bar and bar.actionButtons
+function B.ColumnBox(bar, reserveEmpty, laidSlotsOnly)
+    if not bar then return nil end
+    local buttons = bar.actionButtons
     local first = buttons and buttons[1]
     local slot = first and slotOf[first]
     local from, to = bar, bar
     if slot and first:GetParent() == slot then
         from, to = slot, slot
-        for i = #buttons, 2, -1 do
-            local other = slotOf[buttons[i]]
-            if other and buttons[i]:IsShown() then
+        local count = #buttons
+        if reserveEmpty then
+            local icons = BarSetting(bar, "NumIcons")
+            if not ns.IsSecret(icons) and type(icons) == "number" and icons > 0 then
+                count = math.min(count, math.floor(icons))
+            end
+        end
+        if laidSlotsOnly then
+            local last = buttons[count]
+            if not last or not slotOf[last] or last:GetParent() ~= slotOf[last] then return nil end
+        end
+        for i = count, 2, -1 do
+            local button = buttons[i]
+            local other = slotOf[button]
+            if other and (reserveEmpty and button:GetParent() == other or not reserveEmpty and button:IsShown()) then
                 to = other
                 break
             end
         end
     end
-    if not from or not from:IsVisible() or (from:GetEffectiveAlpha() or 1) <= 0 then return nil end
+    if laidSlotsOnly then
+        if from == bar or not from then return nil end
+    elseif not from or not from:IsVisible() then return nil end
+    if not reserveEmpty then
+        local alpha = from:GetEffectiveAlpha()
+        if ns.IsSecret(alpha) or (alpha or 1) <= 0 then return nil end
+    end
     local l1, r1, t1, b1 = from:GetLeft(), from:GetRight(), from:GetTop(), from:GetBottom()
     local l2, r2, t2, b2 = to:GetLeft(), to:GetRight(), to:GetTop(), to:GetBottom()
-    if not (l1 and r1 and t1 and b1 and l2 and r2 and t2 and b2) then return nil end
-    local k = from:GetEffectiveScale() / UIParent:GetEffectiveScale()
+    local scale, uiScale = from:GetEffectiveScale(), UIParent:GetEffectiveScale()
+    if ns.AnySecret(l1, r1, t1, b1, l2, r2, t2, b2, scale, uiScale)
+        or not (l1 and r1 and t1 and b1 and l2 and r2 and t2 and b2 and scale and uiScale)
+        or uiScale <= 0 or scale <= 0 then return nil end
+    local k = scale / uiScale
     return math.min(l1, l2) * k, math.max(r1, r2) * k, math.max(t1, t2) * k, math.min(b1, b2) * k
 end
 

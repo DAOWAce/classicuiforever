@@ -357,6 +357,50 @@ end
 
 ns.RegisterModule("hideObjectiveTracker", { apply = HideApply, restore = HideRestore })
 
+-- Only own the horizontal displacement; native Edit Mode remains the authority
+-- for the tracker's saved anchor and vertical position.
+local trackerHome
+local function FollowRightBars()
+    local tracker = ObjectiveTrackerFrame
+    if not tracker or InCombatLockdown() or not ns.db or tracker:GetParent() ~= UIParent then return end
+    local count = tracker:GetNumPoints()
+    if ns.IsSecret(count) or count ~= 1 then trackerHome = nil return end
+    local point, rel, rp, x, y = tracker:GetPoint(1)
+    if ns.AnySecret(point, rel, rp, x, y) or rel ~= UIParent or not point or not rp
+        or type(x) ~= "number" or type(y) ~= "number" then trackerHome = nil return end
+    local h = trackerHome
+    if not h or h.frame ~= tracker or h.point ~= point or h.rel ~= rel or h.rp ~= rp
+        or math.abs(x - h.last) > 0.5 then
+        h = { frame = tracker, point = point, rel = rel, rp = rp, x = x, last = x }
+        trackerHome = h
+    end
+    local band = ns.band
+    local enabled = band and band.active and band.TrackerSideWidth and ns.db.autoBarClearance ~= false
+        and not Wanted() and tracker:IsShown() and not ns.EditMode.Live()
+    local target = h.x
+    if enabled then
+        local side = band.TrackerSideWidth()
+        local right, edge = tracker:GetRight(), UIParent:GetRight()
+        local scale, uiScale = tracker:GetEffectiveScale(), UIParent:GetEffectiveScale()
+        if ns.AnySecret(side, right, edge, scale, uiScale) or not (side and right and edge and scale and uiScale)
+            or scale <= 0 or uiScale <= 0 then return end
+        local k = scale / uiScale
+        local homeRight = right * k + (h.x - x) * k
+        local clearRight = edge - (side > 0 and side + 10 or 0)
+        if side > 0 then target = h.x + math.min(0, (clearRight - homeRight) / k) end
+    end
+    if math.abs(x - target) > 0.5 then ns.SetPointIf(tracker, point, rel, rp, target, y) end
+    h.last = target
+    if not enabled then trackerHome = nil end
+end
+ns.LayObjectiveTracker = FollowRightBars
+ns.OnEditMode(function()
+    if not InCombatLockdown() then
+        FollowRightBars()
+        if ns.PlaceQuestWatch then ns.PlaceQuestWatch() end
+    end
+end)
+
 ------------------------------------------------------------------ the All Objectives header hidden
 
 -- Painted out and deaf whenever the game shows it (#209); the room above the first section is the tracker's own.

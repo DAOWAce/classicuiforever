@@ -209,10 +209,25 @@ local function Apply(entry)
         local leader = Leader(entry)
         if w and ns.WindowCovers(frame, x, y, w * k, h * k, ns.WindowFrame(leader)) then return end
     end
+    -- The saved top-left is always the home. Apply only a temporary horizontal
+    -- displacement, and never bake it into the saved edit-mode position.
+    if entry.key == "questWatch" and not held and not ns.EditMode.Live() and not InCombatLockdown()
+        and ns.db.autoBarClearance ~= false and ns.band and ns.band.active and ns.band.TrackerSideWidth then
+        local side = ns.band.TrackerSideWidth()
+        local width, edge = Plain(frame:GetWidth()), Plain(UIParent:GetRight())
+        if width and edge and not ns.IsSecret(side) and type(side) == "number" and side > 0 then
+            x = math.max(0, math.min(x, edge - side - 10 - width * k))
+        end
+    end
     x, y = x / k, y / k
     if not ns.IsAt(frame, "TOPLEFT", UIParent, "BOTTOMLEFT", x, y) then
         ns.SetPointOnce(frame, "TOPLEFT", UIParent, "BOTTOMLEFT", x, y)
     end
+end
+
+function ns.PlaceQuestWatch()
+    local entry = byKey.questWatch
+    if entry and Worn(entry) and PlaceOf(entry) ~= nil then Apply(entry) end
 end
 
 -- From the frame's drawn top left.

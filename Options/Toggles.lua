@@ -136,6 +136,8 @@ ns.TOGGLES = {
     { "bar2Right", L["OPT_bar2Right"], L["OPT_bar2Place_TIP"], parent = "classicBar", radio = "bar2Place", drop = true },
     { "bar2Left", L["OPT_bar2Left"], L["OPT_bar2Place_TIP"], parent = "classicBar", radio = "bar2Place", drop = true },
     { "hideStanceBar", L["OPT_hideStanceBar"], L["OPT_hideStanceBar_TIP"], parent = "classicBar", search = "forms auras shapeshift" },
+    { "autoBarClearance", L["OPT_autoBarClearance"], L["OPT_autoBarClearance_TIP"], parent = "classicBar",
+        search = "auto reposition stance pet totem bars quest objective tracker side bars overlap" },
     { "gryphonsOverBars", L["OPT_gryphonsOverBars"], L["OPT_gryphonsOverBars_TIP"], parent = "classicBar", sub = L["SUB_GRYPHONS"] },
     { "showGryphonLeft", L["OPT_showGryphonLeft"], GRYPHON_TIP, layout = true, parent = "classicBar", radio = "gryphonLeftShow", drop = true },
     { "hideGryphonLeft", L["OPT_hideGryphonLeft"], GRYPHON_TIP, layout = true, parent = "classicBar", radio = "gryphonLeftShow", drop = true },

@@ -56,7 +56,11 @@ end
 
 -- Its top right corner at Era's spot unless placed in edit mode; offsets in its own scale.
 local function Lay()
-    if not home or (ns.WindowPlaced and ns.WindowPlaced(KEY)) then return end
+    if not home then return end
+    if ns.WindowPlaced and ns.WindowPlaced(KEY) then
+        if not InCombatLockdown() and ns.PlaceQuestWatch then ns.PlaceQuestWatch() end
+        return
+    end
     local y = TOP_Y
     local durability = DurabilityFrame
     local bottom = durability and durability:IsVisible() and durability:GetBottom()
@@ -64,7 +68,12 @@ local function Lay()
         local k = durability:GetEffectiveScale() / UIParent:GetEffectiveScale()
         y = bottom * k - UIParent:GetHeight() - STACK_GAP
     end
-    local side = ns.band and ns.band.SideColumnsWidth and ns.band.SideColumnsWidth() or 0
+    local band = ns.band
+    local side = 0
+    if band and band.active then
+        if ns.db.autoBarClearance ~= false and band.TrackerSideWidth then side = band.TrackerSideWidth()
+        elseif band.SideColumnsWidth then side = band.SideColumnsWidth() end
+    end
     local scale = home:GetScale()
     ns.SetPointOnce(home, "TOPRIGHT", UIParent, "TOPRIGHT", -(side + SIDE_GAP) / scale, y / scale)
 end

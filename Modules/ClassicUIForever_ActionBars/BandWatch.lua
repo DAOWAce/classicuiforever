@@ -406,12 +406,14 @@ local scaledWindows = false
 -- one locked into the classic layout is not); a bar counts by what it is on screen: standing, shown, at the right edge.
 local function LiveSideWidth()
     local screenRight = UIParent:GetRight()
-    if not screenRight then return 0 end
+    if ns.IsSecret(screenRight) or not screenRight then return 0 end
     local leftmost
     for _, bar in ipairs(SideBarPair()) do
         -- What is drawn: the band's slots, not the frame the game may have carried off.
-        local l, r, t, b = B.ColumnBox(bar)
-        if l and t - b > (r - l) * 2 and screenRight - r < 100 and (not leftmost or l < leftmost) then leftmost = l end
+        local l, r, t, b = B.ColumnBox(bar, true)
+        if not ns.AnySecret(screenRight, l, r, t, b) and l and r and t and b
+            and t - b > (r - l) * 2 and screenRight - r < 100 and r <= screenRight + 10
+            and (not leftmost or l < leftmost) then leftmost = l end
     end
     return leftmost and math.max(0, screenRight - leftmost) or 0
 end
@@ -423,6 +425,31 @@ local function SideColumnsWidth()
     return LiveSideWidth()
 end
 B.SideColumnsWidth = SideColumnsWidth
+
+-- Include additional vertical bars near the right side for the watch. This is
+-- called by tracker layout, not a new frame polling job.
+function B.TrackerSideWidth()
+    if not B.active then return 0 end
+    local width = SideColumnsWidth()
+    if InCombatLockdown() and B.trackerSideCalm then return B.trackerSideCalm end
+    local right, screenWidth = UIParent:GetRight(), UIParent:GetWidth()
+    if ns.AnySecret(right, screenWidth) or not right or not screenWidth then return width end
+    local limit = math.min(400, screenWidth * 0.35)
+    local function Include(bar)
+        if not bar then return end
+        local l, r, t, b = B.ColumnBox(bar, true)
+        if not ns.AnySecret(l, r, t, b) and l and r and t and b
+            and t - b > 2 * (r - l) and r <= right + 10 and right - r < limit then
+            width = math.max(width, right - l)
+        end
+    end
+    Include(MultiBarBottomLeft)
+    Include(MultiBarBottomRight)
+    for _, name in ipairs(EXTRA_BARS) do Include(_G[name]) end
+    if not InCombatLockdown() then B.trackerSideCalm = width end
+    return width
+end
+
 local function RightColumnsWidth()
     if ns.db and ns.db.bagsBesideBars == false then return 0 end
     return SideColumnsWidth()
@@ -750,12 +777,20 @@ function B.StartWatch()
     ns.RegisterEvents(placer, { "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED", "PET_BAR_UPDATE", "UPDATE_SHAPESHIFT_FORMS",
         "UPDATE_BONUS_ACTIONBAR", "UPDATE_VEHICLE_ACTIONBAR", "UPDATE_OVERRIDE_ACTIONBAR" })
     ns.RegisterEvents(placer, { "UNIT_PET" }, "player")
+    ns.RegisterEvents(placer, { "ACTIONBAR_PAGE_CHANGED", "UPDATE_MULTI_CAST_ACTIONBAR" })
     -- The client's bag bar re-lays in its own CURSOR_CHANGED handler; ours runs after it, before the frame is drawn
     -- (a tripwire only: it fires often). A bank or vendor shut late in the frame re-lays bags the player opened at the
     -- client's spot after this frame's pass: heard after its handler, they stand beside the bars again before the draw.
     ns.RegisterEvents(placer, { "CURSOR_CHANGED", "PLAYER_INTERACTION_MANAGER_FRAME_HIDE" })
     placer:SetScript("OnEvent", function(_, event)
         B.WakeLane()
+        if event == "ACTIONBAR_PAGE_CHANGED" or event == "UPDATE_MULTI_CAST_ACTIONBAR" then
+            if B.active then
+                B.hot.MakeShort()
+                ns.Sched.NextFrame("band.defaultTotem", B.FixDefaultTotemAnchor)
+            end
+            return
+        end
         if event == "PLAYER_INTERACTION_MANAGER_FRAME_HIDE" then
             -- The whole pass, so the bags still go after the bars.
             local pass = placer:GetScript("OnUpdate")

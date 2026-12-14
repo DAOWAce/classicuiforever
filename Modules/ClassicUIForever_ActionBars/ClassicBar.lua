@@ -165,6 +165,27 @@ local function ReadShape()
 end
 B.ReadShape = ReadShape
 
+-- A moved or folded bar is measured by its actual drawn slots, not its default band spot.
+local function RaisedByMovedBar(y, bar)
+    if not (bar and bar:IsShown() and not OnBandRow(bar) and B.ColumnBox) then return y end
+    local left, right, top, bottom = B.ColumnBox(bar, true)
+    local art = B.art
+    local artLeft, artBottom = art:GetLeft(), art:GetBottom()
+    local artScale, uiScale = art:GetEffectiveScale(), UIParent:GetEffectiveScale()
+    if ns.AnySecret(left, right, top, bottom, artLeft, artBottom, artScale, uiScale)
+        or not (left and right and top and bottom and artLeft and artBottom and artScale and uiScale)
+        or artScale <= 0 or uiScale <= 0 then return y end
+    local k = artScale / uiScale
+    local rowStart, rowEnd = B.PetRowStart(), B.PetRowEnd()
+    if ns.AnySecret(rowStart, rowEnd) or not rowStart or not rowEnd or rowEnd <= rowStart then return y end
+    local start, finish = (artLeft + rowStart) * k, (artLeft + rowEnd) * k
+    if right <= start or left >= finish then return y end
+    local foot = (artBottom + y) * k
+    -- Do not lift the row above unrelated bars well above it.
+    if bottom >= foot + (B.SMALL_BUTTON or 36) * k + SMALL_GAP * k then return y end
+    return math.max(y, top / k - artBottom + SMALL_GAP)
+end
+
 local function Layout()
     local bar = ns.GetMainBar()
     -- Taken by another addon since our last full pass: nothing of the client's is laid again (the band stands down at
@@ -254,6 +275,10 @@ local function Layout()
     local rowY, free = SMALL_ROW_Y + barLift, true
     if lowerOn and not onLine then rowY, free = overLower, false end
     if upperOn and upper:IsShown() and underRow then rowY, free = math.max(rowY, overUpper), false end
+    if ns.db.autoBarClearance ~= false then
+        local raised = RaisedByMovedBar(RaisedByMovedBar(rowY, lower), upper)
+        if raised > rowY then rowY, free = raised, false end
+    end
     local high = math.max(rowY, onLine and rowY or overLower, underRow and overUpper or rowY)
     LayoutPetRow(rowY, high, free)
     LayoutSideBars()
@@ -304,6 +329,11 @@ local function Apply()
     Snapshot()
     -- Frames the game holds may stand off our buttons: no box or click of theirs over the band outside edit mode.
     pcall(B.HoldBandBoxes, not ns.EditMode.Live())
+    if ok then
+        B.FixDefaultTotemAnchor()
+        if ns.LayQuestWatch and ns.QuestWatchFrame and ns.QuestWatchFrame() then ns.LayQuestWatch("questWatch") end
+        if ns.LayObjectiveTracker then ns.LayObjectiveTracker() end
+    end
     if not ok then geterrorhandler()(err) end
 end
 B.Apply = Apply
@@ -464,6 +494,8 @@ local function Restore()
     end
     if InCombatLockdown() then return end
     B.active = false
+    if ns.LayQuestWatch and ns.QuestWatchFrame and ns.QuestWatchFrame() then ns.LayQuestWatch("questWatch") end
+    if ns.LayObjectiveTracker then ns.LayObjectiveTracker() end
     B.bottomWant = nil
     SetLane(false)
     RestoreSelections()
