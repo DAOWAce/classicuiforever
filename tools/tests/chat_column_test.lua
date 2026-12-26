@@ -265,6 +265,34 @@ do
     Check(nextFrame["chat.dockTabs"] == nil, "a pass that moves nothing asks nothing")
 end
 
+-- One bad anchor count must leave that region alone. Healthy regions still
+-- fit and the next pass can recover without losing the original anchors.
+do
+    module.restore()
+    ns.db = {}
+    local bg = general.Background
+    local edit = CreateFrame("Frame", nil, general)
+    edit:SetPoint("RIGHT", general, "RIGHT", 25, -4)
+    general.editBox = edit
+    local function Offset(frame) return select(4, frame:GetPoint(1)) end
+    for _, read in ipairs({
+        function() return nil end,
+        function() return false end,
+        function() error("unavailable") end,
+    }) do
+        bg.GetNumPoints = read
+        local success = pcall(module.apply)
+        bg.GetNumPoints = nil
+        Check(success and Offset(bg) == 24, "unreadable background left alone")
+        Check(Offset(edit) == 5, "readable edit box still fitted")
+        module.apply()
+        Check(Offset(bg) == 2, "the next layout can fit the background")
+        module.restore()
+        Check(Offset(bg) == 24 and Offset(edit) == 25, "original edges restored")
+    end
+    general.editBox = nil
+end
+
 if failures > 0 then
     print(string.format("chat column: %d failed", failures))
     os.exit(1)

@@ -38,14 +38,18 @@ local knownFrames = 0
 local holder, watch
 local WatchNextFrame
 
-local function SavePoints(frame)
-    if was[frame] then return end
-    local saved = { w = frame:GetWidth(), h = frame:GetHeight(), n = frame:GetNumPoints() }
-    for i = 1, saved.n do
+local function CapturePoints(frame, count)
+    local saved = { w = frame:GetWidth(), h = frame:GetHeight(), n = count }
+    for i = 1, count do
         local point, rel, relPoint, x, y = frame:GetPoint(i)
         saved[i] = { point = point, rel = rel, relPoint = relPoint, x = x, y = y }
     end
-    was[frame] = saved
+    return saved
+end
+
+local function SavePoints(frame)
+    if was[frame] then return end
+    was[frame] = CapturePoints(frame, frame:GetNumPoints())
 end
 
 local function RestorePoints(frame, saved)
@@ -215,19 +219,39 @@ local function AnchorBar(chat)
     end
 end
 
--- True when it moved the edge.
-local function Edge(region, point, chat, relPoint, x)
-    if not region then return false end
-    for i = 1, region:GetNumPoints() do
-        local p, _, _, ox, oy = region:GetPoint(i)
+-- The right edge can be temporarily unreadable. Only publish a complete,
+-- restorable snapshot, using the same count that bounded the scan.
+local function ReadEdge(region, point, x)
+    local count = region:GetNumPoints()
+    if ns.IsSecret(count) or type(count) ~= "number" or count < 1 or count % 1 ~= 0 then return end
+    for i = 1, count do
+        local p, rel, rp, ox, oy = region:GetPoint(i)
+        if ns.AnySecret(p, rel, rp, ox, oy) then return end
         if p == point then
-            if ns.Near(ox, x, 0.01) then return false end
-            SavePoints(region)
-            region:SetPoint(point, chat, relPoint, x, oy)
-            return true
+            if type(ox) ~= "number" or type(oy) ~= "number" or ns.Near(ox, x, 0.01) then return end
+            if not was[region] then
+                local saved = CapturePoints(region, count)
+                if ns.AnySecret(saved.w, saved.h) or type(saved.w) ~= "number" or type(saved.h) ~= "number" then return end
+                for j = 1, count do
+                    local a = saved[j]
+                    if ns.AnySecret(a.point, a.rel, a.relPoint, a.x, a.y)
+                        or type(a.point) ~= "string" or type(a.relPoint) ~= "string"
+                        or type(a.x) ~= "number" or type(a.y) ~= "number" then return end
+                end
+                was[region] = saved
+            end
+            return oy
         end
     end
-    return false
+end
+
+-- Guard the reads only. The existing layout pass can try the region again.
+local function Edge(region, point, chat, relPoint, x)
+    if not region then return false end
+    local ok, oy = pcall(ReadEdge, region, point, x)
+    if not ok or oy == nil then return false end
+    region:SetPoint(point, chat, relPoint, x, oy)
+    return true
 end
 
 -- The tab dock hangs on the docked chat's background (FCFDock_SetPrimary) and sizes its tabs only when they change:
